@@ -1,0 +1,393 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>有声漫画点读本｜自动翻页+点读</title>
+    <style>
+        * {
+            user-select: none;
+            -webkit-tap-highlight-color: transparent;
+        }
+        body {
+            margin: 0;
+            background: #1e1e1e;
+            font-family: system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+        }
+        .reader {
+            position: relative;
+            width: 100%;
+            max-width: 500px;
+            background: #000;
+            border-radius: 0;
+            overflow: hidden;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+        }
+        .image-container {
+            position: relative;
+            width: 100%;
+            background: #000;
+            cursor: pointer;
+        }
+        .comic-image {
+            width: 100%;
+            display: block;
+            pointer-events: auto;
+        }
+        .controls {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 12px 20px;
+            background: rgba(0,0,0,0.7);
+            backdrop-filter: blur(10px);
+            color: white;
+            font-size: 14px;
+            gap: 12px;
+            flex-wrap: wrap;
+        }
+        button {
+            background: #3a6ea5;
+            border: none;
+            color: white;
+            padding: 8px 16px;
+            border-radius: 30px;
+            font-weight: 500;
+            font-size: 14px;
+            cursor: pointer;
+            transition: 0.2s;
+            touch-action: manipulation;
+        }
+        button:active {
+            transform: scale(0.96);
+            background: #2c537e;
+        }
+        .auto-toggle {
+            background: #2c2c2c;
+        }
+        .auto-toggle.active {
+            background: #e67e22;
+        }
+        .page-info {
+            background: rgba(0,0,0,0.6);
+            padding: 6px 12px;
+            border-radius: 60px;
+            font-feature-settings: "tnum";
+            font-weight: 500;
+        }
+        .footer-note {
+            font-size: 11px;
+            text-align: center;
+            padding: 8px;
+            background: #111;
+            color: #aaa;
+        }
+        @media (max-width: 600px) {
+            .controls { padding: 8px 16px; }
+            button { padding: 6px 14px; }
+        }
+    </style>
+</head>
+<body>
+<div class="reader" id="reader">
+    <div class="image-container" id="imageContainer">
+        <img class="comic-image" id="comicImg" alt="comic page">
+    </div>
+    <div class="controls">
+        <button id="prevBtn">◀ 上一页</button>
+        <div class="page-info">
+            第 <span id="currentPage">1</span> / <span id="totalPages">0</span> 页
+        </div>
+        <button id="nextBtn">下一页 ▶</button>
+        <button id="playPauseBtn">⏸ 暂停</button>
+        <button id="autoBtn" class="auto-toggle">⏵ 自动播放</button>
+    </div>
+    <div class="footer-note" id="statusMsg">👆 点击左边缘翻上一页，右边缘翻下一页，中间区域继续播放</div>
+</div>
+
+<script>
+    // ========== 用户配置区域 ==========
+    const imageList = [
+        "page1.jpg", "page2.jpg", "page3.jpg", "page4.jpg", "page5.jpg",
+        "page6.jpg", "page7.jpg", "page8.jpg", "page9.jpg", "page10.jpg",
+        "page11.jpg", "page12.jpg", "page13.jpg", "page14.jpg", "page15.jpg",
+        "page16.jpg", "page17.jpg", "page18.jpg", "page19.jpg"
+    ];
+
+    const AUDIO_MODE = "single";
+    const singleAudioSrc = "story.mp3";
+    
+    // 请根据实际音频填写每页开始秒数
+    const timeStarts = [0, 6.5, 16.2, 29.9, 38.3, 53.7, 62.2, 82.0, 94.7, 105.7, 119.6, 133.0, 148.7, 167.8, 182.2, 201.6, 215.7, 243.4, 263.0];
+    
+    // ========== 全局变量 ==========
+    let currentIndex = 0;
+    let totalPages = imageList.length;
+    let audio = null;
+    let autoPlayEnabled = false;
+    let audioDuration = 0;
+    
+    // DOM 元素
+    const comicImg = document.getElementById('comicImg');
+    const prevBtn = document.getElementById('prevBtn');
+    const nextBtn = document.getElementById('nextBtn');
+    const playPauseBtn = document.getElementById('playPauseBtn');
+    const autoBtn = document.getElementById('autoBtn');
+    const currentPageSpan = document.getElementById('currentPage');
+    const totalPagesSpan = document.getElementById('totalPages');
+    const statusMsgDiv = document.getElementById('statusMsg');
+    
+    // 辅助函数：获取当前页的结束时间（秒）
+    function getPageEndSec() {
+        if (currentIndex + 1 < timeStarts.length) {
+            return timeStarts[currentIndex + 1];
+        }
+        return audioDuration;
+    }
+    
+    // 初始化音频
+    function initAudio() {
+        if (AUDIO_MODE === 'single') {
+            audio = new Audio(singleAudioSrc);
+            audio.preload = 'auto';
+            audio.addEventListener('loadedmetadata', () => {
+                audioDuration = audio.duration;
+                console.log(`音频总时长: ${audioDuration}秒`);
+            });
+            audio.addEventListener('timeupdate', onTimeUpdate);
+            audio.addEventListener('ended', () => {
+                // 音频自然结束（一般不会触发，因为我们会分段暂停）
+                if (autoPlayEnabled && currentIndex + 1 < totalPages) {
+                    goToPage(currentIndex + 1);
+                }
+            });
+        }
+    }
+    
+    // 核心：检测播放是否超出本页，并处理自动翻页/暂停
+    function onTimeUpdate() {
+        if (!audio || AUDIO_MODE !== 'single') return;
+        const currentTime = audio.currentTime;
+        const endSec = getPageEndSec();
+        if (currentTime >= endSec && endSec < audioDuration) {
+            if (!audio.paused) {
+                audio.pause();
+            }
+            if (autoPlayEnabled) {
+                if (currentIndex + 1 < totalPages) {
+                    goToPage(currentIndex + 1);
+                } else {
+                    if (autoPlayEnabled) toggleAutoPlay();
+                    statusMsgDiv.innerText = "🎉 全篇播放完毕，自动模式已关闭";
+                }
+            } else {
+                statusMsgDiv.innerText = "📖 本页播完已暂停，点击中间区域可重播";
+            }
+            // 更新播放/暂停按钮的状态
+            updatePlayPauseButton();
+        }
+    }
+    
+    // 播放当前页（从当前时间点继续，如果当前时间已超出本页结尾则从头）
+    function resumeOrReplayCurrentPage() {
+        if (!audio) return;
+        const startSec = timeStarts[currentIndex];
+        const endSec = getPageEndSec();
+        let currentTime = audio.currentTime;
+        // 如果当前时间小于开始时间（可能因切换页导致）或大于结束时间，则从头播放
+        if (currentTime < startSec || currentTime >= endSec) {
+            currentTime = startSec;
+        }
+        audio.currentTime = currentTime;
+        audio.play().catch(e => {
+            statusMsgDiv.innerText = "🔊 需要先触摸页面以开启声音";
+        });
+        updatePlayPauseButton();
+    }
+    
+    // 重播当前页（从头）
+    function replayCurrentPage() {
+        if (!audio) return;
+        const startSec = timeStarts[currentIndex];
+        audio.currentTime = startSec;
+        audio.play().catch(e => {
+            statusMsgDiv.innerText = "🔊 需要先触摸页面以开启声音";
+        });
+        updatePlayPauseButton();
+    }
+    
+    // 播放/暂停切换
+    function togglePlayPause() {
+        if (!audio) return;
+        if (audio.paused) {
+            // 如果暂停了，检查是否是因为本页播完而暂停
+            const currentTime = audio.currentTime;
+            const endSec = getPageEndSec();
+            if (currentTime >= endSec || currentTime < timeStarts[currentIndex]) {
+                // 已播完或位置异常，从头重播
+                replayCurrentPage();
+            } else {
+                // 继续播放
+                audio.play().catch(e => console.log);
+            }
+        } else {
+            audio.pause();
+        }
+        updatePlayPauseButton();
+    }
+    
+    // 更新播放/暂停按钮的图标和文字
+    function updatePlayPauseButton() {
+        if (!audio) return;
+        if (audio.paused) {
+            playPauseBtn.innerHTML = "▶ 播放";
+        } else {
+            playPauseBtn.innerHTML = "⏸ 暂停";
+        }
+    }
+    
+    // 切换到指定页
+    function goToPage(index) {
+        if (index < 0) index = 0;
+        if (index >= totalPages) index = totalPages - 1;
+        if (currentIndex === index && audio && !audio.paused) return;
+        
+        currentIndex = index;
+        comicImg.src = imageList[currentIndex];
+        currentPageSpan.innerText = currentIndex + 1;
+        totalPagesSpan.innerText = totalPages;
+        
+        if (audio) {
+            audio.pause();
+            const startSec = timeStarts[currentIndex];
+            if (startSec !== undefined) {
+                audio.currentTime = startSec;
+                // 翻页后自动播放新页面
+                audio.play().catch(e => {
+                    statusMsgDiv.innerText = "🔊 点击画面或按钮，即可开始朗读本页";
+                });
+            }
+        }
+        updatePlayPauseButton();
+        statusMsgDiv.innerText = autoPlayEnabled ? 
+            "🎬 自动模式: 本页播完自动翻页 | 左右边缘翻页" : 
+            "📖 手动模式: 本页播完自动暂停 | 左右边缘翻页";
+    }
+    
+    // 切换自动模式
+    function toggleAutoPlay() {
+        autoPlayEnabled = !autoPlayEnabled;
+        if (autoPlayEnabled) {
+            autoBtn.classList.add('active');
+            autoBtn.innerText = '⏸ 自动模式开';
+            statusMsgDiv.innerText = "🎬 自动模式: 本页播完自动翻下一页";
+            if (audio && audio.paused) {
+                resumeOrReplayCurrentPage();
+            }
+        } else {
+            autoBtn.classList.remove('active');
+            autoBtn.innerText = '⏵ 自动播放';
+            statusMsgDiv.innerText = "📖 手动模式: 本页播完自动暂停 | 左右边缘翻页";
+        }
+    }
+    
+    function nextPage() {
+        if (currentIndex + 1 < totalPages) {
+            goToPage(currentIndex + 1);
+        } else {
+            statusMsgDiv.innerText = "已经是最后一页了✨";
+        }
+    }
+    
+    function prevPage() {
+        if (currentIndex > 0) {
+            goToPage(currentIndex - 1);
+        } else {
+            statusMsgDiv.innerText = "已经是第一页了📖";
+        }
+    }
+    
+    // 处理图片点击：根据点击位置决定行为
+    function onImageClick(event) {
+        const rect = comicImg.getBoundingClientRect();
+        const clickX = event.clientX - rect.left;   // 相对于图片左边缘的像素
+        const width = rect.width;
+        const leftEdge = width * 0.2;    // 左20%区域
+        const rightEdge = width * 0.8;   // 右20%区域（即从80%到100%）
+        
+        if (clickX < leftEdge) {
+            // 左边缘：上一页
+            prevPage();
+        } else if (clickX > rightEdge) {
+            // 右边缘：下一页
+            nextPage();
+        } else {
+            // 中间区域：播放/继续/重播
+            if (audio && audio.paused) {
+                const currentTime = audio.currentTime;
+                const startSec = timeStarts[currentIndex];
+                const endSec = getPageEndSec();
+                if (currentTime >= endSec || currentTime < startSec) {
+                    replayCurrentPage();   // 已播完，从头重播
+                } else {
+                    audio.play().catch(e => console.log);
+                }
+            } else if (audio && !audio.paused) {
+                // 正在播放，点击中间区域不做任何操作（避免误暂停）
+                // 如果希望点击中间也能暂停，可以改成 audio.pause()
+                // 根据用户要求，独立按钮控制暂停/播放，这里不干扰
+                // 但为了体验，可以什么也不做
+            }
+            updatePlayPauseButton();
+        }
+    }
+    
+    // 初始化
+    function init() {
+        totalPagesSpan.innerText = totalPages;
+        if (totalPages === 0) {
+            comicImg.alt = "请先在代码中配置图片列表";
+            statusMsgDiv.innerText = "❌ 没有图片，请修改 imageList";
+            return;
+        }
+        comicImg.src = imageList[0];
+        currentPageSpan.innerText = 1;
+        initAudio();
+        
+        // 解锁音频（iOS要求首次用户交互）
+        function unlockAudio() {
+            if (audio && audio.paused) {
+                const startSec = timeStarts[currentIndex];
+                if (startSec !== undefined) {
+                    audio.currentTime = startSec;
+                    audio.play().then(() => {
+                        audio.pause();
+                        audio.currentTime = timeStarts[currentIndex];
+                        updatePlayPauseButton();
+                    }).catch(e=>console.log);
+                }
+            }
+            document.body.removeEventListener('touchstart', unlockAudio);
+            document.body.removeEventListener('click', unlockAudio);
+        }
+        document.body.addEventListener('touchstart', unlockAudio, { once: true });
+        document.body.addEventListener('click', unlockAudio, { once: true });
+        
+        // 绑定事件
+        prevBtn.addEventListener('click', prevPage);
+        nextBtn.addEventListener('click', nextPage);
+        playPauseBtn.addEventListener('click', togglePlayPause);
+        autoBtn.addEventListener('click', toggleAutoPlay);
+        comicImg.addEventListener('click', onImageClick);
+        
+        console.log("初始化完成");
+    }
+    
+    init();
+</script>
+</body>
+</html>
